@@ -76,6 +76,8 @@ class TableDisplay(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_input_never_reaches_sap(self):
         cases = [
             ("USR02", "BNAME", ""),                       # password hashes are refused
+            ("SECSTORE", "MANDT", ""),                     # secure storage is refused
+            ("SAPUSER", "BNAME", ""),                      # stored RFC logon data is refused
             ("MATDOC; X", "MBLNR", ""),
             ("MATDOC", "", ""),
             ("MATDOC", "MBLNR;", ""),
