@@ -95,6 +95,29 @@ class ReportRun(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((data["status"], data["error_type"]), ("error", "SourceChangedSinceReview"))
         self.assertEqual(data["changed_objects"], [{"object": "ZDEMO_REPORT_F01", "changed_on": "20261112"}])
 
+    async def test_report_with_no_source_objects_is_not_run(self):
+        with self.sap(source=[]) as calls:
+            data = await self.runner.run_report("ZDEMO1", "P_WERKS = 1010; P_MONTH = 202608")
+        self.assertEqual([function for function, _ in calls], ["RFC_READ_TABLE"])
+        self.assertEqual((data["status"], data["error_type"]), ("error", "SourceObjectsNotFound"))
+        self.assertEqual(data["missing_patterns"], ["ZDEMO_REPORT%", "LZFG_DEMO%"])
+        self.assertIn("config/reviewed_reports.json", data["error_message"])
+
+    async def test_report_with_unmatched_source_pattern_is_not_run(self):
+        source = [SOURCE_ROWS[0], {"WA": f"{'LZFGDEMOU01':<40}|20260914"}]
+        with self.sap(source=source) as calls:
+            data = await self.runner.run_report("ZDEMO1", "P_WERKS = 1010; P_MONTH = 202608")
+        self.assertEqual([function for function, _ in calls], ["RFC_READ_TABLE"])
+        self.assertEqual((data["status"], data["error_type"]), ("error", "SourceObjectsNotFound"))
+        self.assertEqual(data["missing_patterns"], ["LZFG_DEMO%"])
+
+    async def test_report_runs_when_all_source_patterns_match(self):
+        source = [{"WA": f"{'ZDEMO_REPORT':<40}|20261021"}, {"WA": f"{'LZFG1DEMOU01':<40}|20260914"}]
+        with self.sap(source=source) as calls:
+            data = await self.runner.run_report("ZDEMO1", "P_WERKS = 1010; P_MONTH = 202608")
+        self.assertEqual([function for function, _ in calls], ["RFC_READ_TABLE", "INST_EXECUTE_REPORT"])
+        self.assertEqual(data["status"], "ok")
+
     async def test_unreviewed_reports_and_invalid_selections_never_reach_sap(self):
         cases = [
             ("RSUSR003", ""),

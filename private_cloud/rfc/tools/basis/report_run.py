@@ -2,10 +2,11 @@
 
 INST_EXECUTE_REPORT can run any report the RFC user may start with SA38, so this module only
 accepts the reports registered in config/reviewed_reports.json. A report is registered after
-its source was read and found to only read business data, and it is refused again as soon as
-its source changes after that review. Only the registered selection fields are passed, so the
-function's batch mode (which would create a job) cannot be reached. A report's own technical
-logging still happens and is described in its note (GOLDEN_PATH.md, section 11).
+its source was read and found to only read business data. A report is refused if its source
+changes after that review or if any registered source object pattern matches no TRDIR object.
+Only the registered selection fields are passed, so the function's batch mode (which would
+create a job) cannot be reached. A report's own technical logging still happens and is
+described in its note (GOLDEN_PATH.md, section 11).
 """
 
 import json
@@ -111,8 +112,8 @@ def _selection(program: str, entry: dict[str, Any], parameters: str) -> list[dic
 # ---------------------------------------------------------------------------
 
 
-def _changed_since_review(entry: dict[str, Any]) -> list[dict[str, str]]:
-    """Return the source objects (TRDIR) changed after the reviewed state; empty when unchanged."""
+def _changed_since_review(entry: dict[str, Any]) -> tuple[list[dict[str, str]], list[str]]:
+    """Return changed TRDIR objects, or unmatched patterns when no changes were found."""
     patterns = [pattern for pattern in entry["source_objects"] if _SOURCE_PATTERN.fullmatch(pattern)]
     if len(patterns) != len(entry["source_objects"]) or not patterns:
         raise ValueError("config/reviewed_reports.json lists an invalid source object pattern.")
@@ -123,11 +124,23 @@ def _changed_since_review(entry: dict[str, Any]) -> list[dict[str, str]]:
     )
     known = entry["source_last_changed"].replace("-", "")
     changed = []
+    names = set()
     for line in response.get("DATA") or []:
         name, _, day = str(line.get("WA") or "").partition("|")
+        name = name.strip()
+        if name:
+            names.add(name)
         if day.strip() > known:
-            changed.append({"object": name.strip(), "changed_on": day.strip()})
-    return changed
+            changed.append({"object": name, "changed_on": day.strip()})
+    if changed:
+        return changed, []
+
+    missing_patterns = []
+    for pattern in patterns:
+        matcher = re.compile(re.escape(pattern).replace("%", ".*").replace("_", "."))
+        if not any(matcher.fullmatch(name) for name in names):
+            missing_patterns.append(pattern)
+    return changed, missing_patterns
 
 
 def _alv_table(lines: list[str]) -> tuple[list[str], list[dict[str, str]]] | None:
@@ -181,7 +194,8 @@ async def run_report(report: str = "", parameters: str = "", max_lines: int = 30
     list is also returned as columns and rows, and list lines wider than 256 characters are cut
     by SAP. Business data is only read; the report's own technical logging still happens (see
     note in the result). A report whose source changed after its review is refused until it is
-    reviewed again. max_lines: 1-1000; use offset to page.
+    reviewed again. Every registered source object pattern must match a TRDIR object.
+    max_lines: 1-1000; use offset to page.
     """
     function = [_READ, _RUN]
     try:
@@ -209,7 +223,7 @@ async def run_report(report: str = "", parameters: str = "", max_lines: int = 30
     limit = clamp(max_lines, 1, 1000)
 
     try:
-        changed = _changed_since_review(entry)
+        changed, missing_patterns = _changed_since_review(entry)
     except ValueError as error:
         return validation_error(function, str(error))
     except Exception as error:
@@ -226,6 +240,20 @@ async def run_report(report: str = "", parameters: str = "", max_lines: int = 30
                 "source again and update config/reviewed_reports.json when it still only reads data."
             ),
             "changed_objects": changed,
+            "reviewed_on": entry.get("reviewed_on"),
+        }
+    if missing_patterns:
+        return {
+            "status": "error",
+            "connection": "RFC",
+            "function": function,
+            "report": program,
+            "error_type": "SourceObjectsNotFound",
+            "error_message": (
+                "Some registered source object patterns matched no TRDIR objects. "
+                "Check config/reviewed_reports.json."
+            ),
+            "missing_patterns": missing_patterns,
             "reviewed_on": entry.get("reviewed_on"),
         }
 

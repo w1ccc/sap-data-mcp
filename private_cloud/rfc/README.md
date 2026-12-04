@@ -10,6 +10,8 @@ RFC 连接的完整成功路径见 [docs/GOLDEN_PATH.md](docs/GOLDEN_PATH.md)。
 
 2026-11-10：允许只读查表和只读查看源码，新增 5 个 Tool（`list_table_fields`、`read_table`、`summarize_table`、`read_program_source`、`run_report`）和 4 个函数（`DDIF_FIELDINFO_GET`、`RFC_READ_TABLE`、`RPY_PROGRAM_READ`、`INST_EXECUTE_REPORT`），现共 **95 个 Tool / 98 项固定函数白名单**。18 项本地回归通过。所有 Tool 仍然只读，修改类能力需要用户额外授权；`run_report` 只运行 `config/reviewed_reports.json` 中登记并且审核后源码未改动的只显示报表。
 
+2026-11-26：`read_table` 在所选字段超过 512 字符时改用 `/BODS/RFC_READ_TABLE2`（行宽最多 30000，只读，权限检查与 `RFC_READ_TABLE` 相同），用于读取 CHAR 1024 一类的接口日志字段；含 string / xstring 字段的表不走宽读。白名单现为 **99 项**。
+
 ## 环境准备（Windows PowerShell）
 
 ```powershell

@@ -250,6 +250,7 @@ MCP Client → MCP Server → Python/PyRFC → RFC runtime → SAP 登录 → RF
 - 所有 Tool 只读。任何创建、修改、删除、过账或提交数据的能力，都必须先得到用户的额外明确授权，再单独实现。
 - 不在代码、日志、Tool 结果或文档中输出 Credential。
 - 允许只读查表和只读查看源码：`list_table_fields`、`read_table`、`summarize_table` 通过 `DDIF_FIELDINFO_GET`、`RFC_READ_TABLE` 读取表字段和表内容（相当于 SE16N 显示），`read_program_source` 通过 `RPY_PROGRAM_READ` 读取程序源码（相当于 SE38 显示）。表名、字段名经过校验，筛选值由 Tool 加引号，不接受自由拼写的 SQL；存放密码哈希和密钥的表（`USR02`、`RFCDES` 等）不允许读取。
+- 允许读取超过 512 字符宽的字段：`RFC_READ_TABLE` 的返回行固定 512 字符，所选字段更宽时报 `DATA_BUFFER_EXCEEDED`；这时 `read_table` 改用 `/BODS/RFC_READ_TABLE2`（Data Services 的读表函数，权限检查 `VIEW_AUTHORITY_CHECK` 和 `SELECT` 与 `RFC_READ_TABLE` 相同，返回行最多 30000 字符，源码已审核只读）。表里有 string / xstring 字段时不调用它（该函数把整行转成平面缓冲区，会短 dump），直接提示减少字段。宽读不支持按主键排序，翻页时结果顺序不保证稳定。
 - 允许运行已审核的只显示报表（`run_report`）：`INST_EXECUTE_REPORT` 本身可以运行 RFC 用户有权用 SA38 启动的任何报表，所以 Tool 只接受登记在 `config/reviewed_reports.json` 里的报表（仓库中只附带示例登记）。登记前必须读过源码并确认它只读取业务数据；报表或其函数组的源码在审核后有改动时，Tool 拒绝运行，重新审核并更新登记后才恢复。Tool 只传登记过的选择屏幕字段，因此进不了该函数的后台作业模式。报表自身的技术日志会照常写入，这和用户在 SAP GUI 里运行报表时一样，不属于业务数据修改。
 - 不调用 `BAPI_TRANSACTION_COMMIT`。
 - 不调用创建、修改、删除、发布、过账或提交类 RFC/BAPI。

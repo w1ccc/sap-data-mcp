@@ -138,6 +138,10 @@ READ_ONLY_FUNCTIONS = frozenset(
         # owner allowed table reads on 2026-11-10 (GOLDEN_PATH.md, section 11).
         "DDIF_FIELDINFO_GET",
         "RFC_READ_TABLE",
+        # Same authority check and SELECT as RFC_READ_TABLE, with rows up to 30000
+        # characters; read_table uses it only when a selection is wider than 512
+        # characters. The project owner allowed it on 2026-11-26 (GOLDEN_PATH.md, section 11).
+        "/BODS/RFC_READ_TABLE2",
         # ABAP source display (SE38 display): reads only.
         "RPY_PROGRAM_READ",
         # Runs a report and returns its list. It can run any report, so only

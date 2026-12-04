@@ -59,7 +59,7 @@ Copy-Item .env.example public_cloud\api\.env
 ### 用大白话说，它的好处是
 
 - **不用记事务码**：直接问「这张 PO 为什么还没付款」，AI 会自己查订单、发票和供应商未清项。
-- **只读，改不了数据**：RFC 调用必须通过 98 个标准读取函数的白名单，HTTP 只发固定的 GET 请求（唯一的 POST 是获取 OAuth token），没有任何创建、修改或过账的能力。
+- **只读，改不了数据**：RFC 调用必须通过 99 个标准读取函数的白名单，HTTP 只发固定的 GET 请求（唯一的 POST 是获取 OAuth token），没有任何创建、修改或过账的能力。
 - **密码不经过 AI**：密码、client secret 和 token 只放在本机的 `.env` 里，在错误信息和日志中显示为 `[REDACTED]`；Tool 不接受凭证、任意 URL 或原始 OData 查询，TLS 校验始终开启。
 - **查过什么都有记录**：每次调用都会写进 `logs/tool_calls_YYYY-MM-DD.jsonl`，包括参数、状态、耗时和用到的函数或 API 路径，用 `get_tool_call_log` 就能回看。
 - **查不到就说查不到**：每个结果都带 `ok`、`not_found`、`partial` 或 `error` 状态。空列表不等于余额为零，缺权限不等于没有数据，清账参考不等于实际付款。
@@ -74,7 +74,7 @@ Copy-Item .env.example public_cloud\api\.env
 
 | 服务和客户端标签 | 适用系统 | 接入方式 | 只读 Tool |
 |---|---|---|---|
-| [`private_cloud/rfc`](private_cloud/rfc/)<br>`sap_private_rfc` | 开放 RFC 的 S/4HANA Private Edition、On-Premise；ECC / NetWeaver | RFC/BAPI，PyRFC + SAP NW RFC SDK | 95 个，基于 98 项 RFC 函数白名单 |
+| [`private_cloud/rfc`](private_cloud/rfc/)<br>`sap_private_rfc` | 开放 RFC 的 S/4HANA Private Edition、On-Premise；ECC / NetWeaver | RFC/BAPI，PyRFC + SAP NW RFC SDK | 95 个，基于 99 项 RFC 函数白名单 |
 | [`private_cloud/odata`](private_cloud/odata/)<br>`sap_private_odata` | 开放标准 OData 服务的 Private Edition、On-Premise | OData V2/V4 over HTTPS | 159 个（155 业务 + 4 基础） |
 | [`public_cloud/api`](public_cloud/api/)<br>`sap_public_api` | S/4HANA Cloud Public Edition | Released OData V4/V2 API over HTTPS | 158 个（154 业务 + 4 基础） |
 

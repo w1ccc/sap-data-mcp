@@ -59,7 +59,7 @@ Copy-Item .env.example public_cloud\api\.env
 ### In plain terms, the benefits
 
 - **No T-codes to remember**: ask *"Why hasn't this PO been paid?"* and the assistant looks up the order, the invoice and the supplier's open items itself.
-- **Read-only, so it cannot change data**: every RFC call must pass a whitelist of 98 standard read functions, and the HTTP servers send fixed GET requests (the only POST fetches an OAuth token). Nothing can create, change or post.
+- **Read-only, so it cannot change data**: every RFC call must pass a whitelist of 99 standard read functions, and the HTTP servers send fixed GET requests (the only POST fetches an OAuth token). Nothing can create, change or post.
 - **Passwords never pass through the assistant**: passwords, client secrets and tokens stay in the local `.env` and appear as `[REDACTED]` in errors and logs. No tool accepts credentials, arbitrary URLs or raw OData queries, and TLS verification stays on.
 - **Every lookup on record**: each call is written to `logs/tool_calls_YYYY-MM-DD.jsonl` with its arguments, status, duration and the functions or API paths it used; `get_tool_call_log` reads it back.
 - **Says so when it cannot find something**: every result carries a status of `ok`, `not_found`, `partial` or `error`. An empty list is not a zero balance, a missing authorization is not "no data", and a clearing reference is not proof of payment.
@@ -74,7 +74,7 @@ To be clear about the boundaries: SAP Data MCP is **read-only** and never create
 
 | Server and client label | Runs against | Route | Read-only tools |
 |---|---|---|---|
-| [`private_cloud/rfc`](private_cloud/rfc/)<br>`sap_private_rfc` | S/4HANA Private Edition or on-premise with RFC; ECC / NetWeaver | RFC/BAPI via PyRFC and the SAP NW RFC SDK | 95, over 98 whitelisted RFC functions |
+| [`private_cloud/rfc`](private_cloud/rfc/)<br>`sap_private_rfc` | S/4HANA Private Edition or on-premise with RFC; ECC / NetWeaver | RFC/BAPI via PyRFC and the SAP NW RFC SDK | 95, over 99 whitelisted RFC functions |
 | [`private_cloud/odata`](private_cloud/odata/)<br>`sap_private_odata` | Private Edition or on-premise systems exposing the standard OData services | OData V2/V4 over HTTPS | 159 (155 business + 4 platform) |
 | [`public_cloud/api`](public_cloud/api/)<br>`sap_public_api` | S/4HANA Cloud Public Edition | Released OData V4/V2 APIs over HTTPS | 158 (154 business + 4 platform) |
 

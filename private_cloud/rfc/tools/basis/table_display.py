@@ -25,6 +25,14 @@ from core.app import (
 
 _READ = "RFC_READ_TABLE"
 _FIELD_INFO = "DDIF_FIELDINFO_GET"
+# Data Services read function: the same authority check and SELECT as RFC_READ_TABLE, but
+# rows up to 30000 characters (TBLOUT128 ... TBLOUT30000). Used only when RFC_READ_TABLE
+# reports that the selected fields are wider than its 512-character row.
+_WIDE_READ = "/BODS/RFC_READ_TABLE2"
+_WIDE_ROW_LIMIT = 30000
+# /BODS/RFC_READ_TABLE2 casts a flat buffer to the table row, which dumps for tables with
+# string / xstring fields (ABAP internal types g and y).
+_DEEP_TYPES = frozenset("gy")
 
 # Password hashes and stored secrets are never displayed.
 _BLOCKED_TABLES = frozenset(
@@ -49,7 +57,7 @@ _MAX_VALUE_LENGTH = 255
 
 _HINTS = {
     "NOT_AUTHORIZED": "The RFC user needs display authorization for this table (S_TABU_NAM or S_TABU_DIS).",
-    "DATA_BUFFER_EXCEEDED": "The selected fields are wider than 512 characters in total; select fewer fields.",
+    "DATA_BUFFER_EXCEEDED": f"The selected fields are wider than {_WIDE_ROW_LIMIT} characters in total; select fewer fields.",
     "FIELD_NOT_VALID": "A selected field does not exist in the table; check the names with list_table_fields.",
     "OPTION_NOT_VALID": "SAP rejected the filter; check the field names and value formats.",
     "TABLE_NOT_AVAILABLE": "The table or view does not exist.",
@@ -204,6 +212,33 @@ def _read(table: str, fields: list[str], lines: list[str], **params: Any) -> dic
     return call_rfc(_READ, **params)
 
 
+def _rfc_error_key(error: BaseException) -> str:
+    return str(getattr(error, "key", "") or "")
+
+
+def _deep_fields(table: str) -> list[str]:
+    """Names of string / xstring fields; their tables cannot be read with _WIDE_READ."""
+    response = call_rfc(_FIELD_INFO, TABNAME=table, ALL_TYPES="X")
+    return [
+        str(row.get("FIELDNAME") or "").strip()
+        for row in response.get("DFIES_TAB") or []
+        if str(row.get("INTTYPE") or "").strip() in _DEEP_TYPES
+    ]
+
+
+def _read_wide(table: str, fields: list[str], lines: list[str], **params: Any) -> dict[str, Any]:
+    """Call _WIDE_READ and return its rows under DATA, like RFC_READ_TABLE does."""
+    params.update(
+        QUERY_TABLE=table,
+        DELIMITER="",
+        OPTIONS=[{"TEXT": line} for line in lines],
+        FIELDS=[{"FIELDNAME": field} for field in fields],
+    )
+    response = call_rfc(_WIDE_READ, **params)
+    out_table = str(response.get("OUT_TABLE") or "").strip()
+    return {"FIELDS": response.get("FIELDS") or [], "DATA": response.get(out_table) or []}
+
+
 def _columns(response: dict[str, Any]) -> list[dict[str, Any]]:
     columns = []
     for meta in response.get("FIELDS") or []:
@@ -306,8 +341,10 @@ async def list_table_fields(table: str, pattern: str = "", max_results: int = 20
 async def read_table(table: str, fields: str, where: str = "", max_results: int = 100, offset: int = 0) -> dict[str, Any]:
     """Display table rows like SE16N (read-only) with RFC_READ_TABLE.
 
-    fields is a comma-separated list of technical field names; together they may be at most
-    512 characters wide. where holds conditions separated by ";" and combined with AND, e.g.
+    fields is a comma-separated list of technical field names. Up to 512 characters in total
+    are read with RFC_READ_TABLE; wider selections (up to 30000, for example a CHAR 1024 log
+    field) are read with /BODS/RFC_READ_TABLE2, except in tables with string fields, and
+    those rows come back unsorted. where holds conditions separated by ";" and combined with AND, e.g.
     "WERKS = 1010; BUDAT BETWEEN 20260801 AND 20260831; BWART IN 101, 261; MATNR LIKE 4000*".
     Operators: = <> < <= > >=, LIKE / NOT LIKE (* or % as wildcard), IN / NOT IN, BETWEEN.
     Values are literals and are quoted by the tool: dates as YYYYMMDD, numeric material
@@ -331,7 +368,20 @@ async def read_table(table: str, fields: str, where: str = "", max_results: int 
     try:
         response = _read(name, selected, lines, ROWSKIPS=offset, ROWCOUNT=limit + 1)
     except Exception as error:
-        return _error(error, function=function, table=name, where=lines)
+        if _rfc_error_key(error) != "DATA_BUFFER_EXCEEDED":
+            return _error(error, function=function, table=name, where=lines)
+        function = _WIDE_READ
+        try:
+            deep = _deep_fields(name)
+            if deep:
+                return validation_error(
+                    function,
+                    f"The selected fields are wider than 512 characters and {name} has string fields "
+                    f"({', '.join(deep[:5])}), which {_WIDE_READ} cannot read; select fewer fields.",
+                )
+            response = _read_wide(name, selected, lines, ROWSKIPS=offset, ROWCOUNT=limit + 1)
+        except Exception as wide_error:
+            return _error(wide_error, function=function, table=name, where=lines)
 
     columns = _columns(response)
     rows = _rows(response, columns)
@@ -365,9 +415,13 @@ async def summarize_table(
     """Total numeric table fields per group (like the SE16N totals row) with RFC_READ_TABLE.
 
     sum_fields and group_by are comma-separated technical field names; where uses the
-    read_table syntax. Matching rows are read (up to max_scan_rows, 1-100000) and summed
-    locally. complete is false when more rows matched than were read; narrow the filter
-    then, because the totals are partial.
+    read_table syntax. Amounts and quantities are split by currency or unit when their
+    reference fields are in the same table. split_by maps each split sum field to its
+    reference field. A total is omitted for a field spanning multiple currencies or units.
+    Warnings flag omitted totals and references that are unavailable in the table.
+
+    Matching rows are read (up to max_scan_rows, 1-100000) and summed locally. complete is
+    false when more rows matched than were read, so the totals are partial.
     """
     function = _READ
     if not sap_rfc.is_connected:
@@ -388,6 +442,34 @@ async def summarize_table(
         not_numeric = [field for field in sums if types.get(field) not in _NUMERIC_TYPES]
         if not_numeric:
             return validation_error(function, f"sum_fields must be numeric; not numeric: {', '.join(not_numeric)}.")
+    except Exception as error:
+        return _error(error, function=function, table=name, where=lines)
+
+    try:
+        field_info = call_rfc(_FIELD_INFO, TABNAME=name, ALL_TYPES="X")
+    except Exception as error:
+        return _error(error, function=_FIELD_INFO, table=name, where=lines)
+
+    metadata = {str(row.get("FIELDNAME") or "").strip(): row for row in field_info.get("DFIES_TAB") or []}
+    split_by: dict[str, str] = {}
+    warnings = []
+    for field in sums:
+        meta = metadata.get(field, {})
+        datatype = str(meta.get("DATATYPE") or "").strip()
+        if datatype not in {"CURR", "QUAN"}:
+            continue
+        reference_table = str(meta.get("REFTABLE") or "").strip()
+        reference_field = str(meta.get("REFFIELD") or "").strip()
+        if reference_table == name and reference_field:
+            split_by[field] = reference_field
+            if reference_field not in groups:
+                groups.append(reference_field)
+        else:
+            units = "currencies" if datatype == "CURR" else "units"
+            warnings.append(f"{name} cannot distinguish {units} for {field}. Totals may mix different {units}.")
+
+    selected = groups + [field for field in sums if field not in groups]
+    try:
         response = _read(name, selected, lines, ROWCOUNT=limit + 1)
     except Exception as error:
         return _error(error, function=function, table=name, where=lines)
@@ -396,7 +478,7 @@ async def summarize_table(
     complete = len(rows) <= limit
     rows = rows[:limit]
     totals: dict[tuple[str, ...], dict[str, Any]] = {}
-    grand = {field: Decimal(0) for field in sums}
+    grand = {field: Decimal(0) for field in sums if field not in split_by}
     for row in rows:
         entry = totals.setdefault(
             tuple(row[field] for field in groups), {"rows": 0, **{field: Decimal(0) for field in sums}}
@@ -408,20 +490,31 @@ async def summarize_table(
             except InvalidOperation:
                 return validation_error(function, f"{field} holds a value that is not a number: {row[field][:30]!r}.")
             entry[field] += amount
-            grand[field] += amount
+            if field in grand:
+                grand[field] += amount
 
-    return json_safe(
-        {
-            "status": "ok" if rows else "not_found",
-            "connection": "RFC",
-            "function": function,
-            "table": name,
-            "where": lines,
-            "group_by": groups,
-            "sum_fields": sums,
-            "rows_scanned": len(rows),
-            "complete": complete,
-            "groups": [{**dict(zip(groups, key)), **totals[key]} for key in sorted(totals)],
-            "total": {"rows": len(rows), **grand},
-        }
-    )
+    for field, reference in split_by.items():
+        index = groups.index(reference)
+        if len({key[index] for key in totals}) > 1:
+            warnings.append(f"Total for {field} was omitted because the groups have different {reference} values.")
+        else:
+            grand[field] = sum((entry[field] for entry in totals.values()), Decimal(0))
+
+    result = {
+        "status": "ok" if rows else "not_found",
+        "connection": "RFC",
+        "function": function,
+        "table": name,
+        "where": lines,
+        "group_by": groups,
+        "sum_fields": sums,
+        "rows_scanned": len(rows),
+        "complete": complete,
+        "groups": [{**dict(zip(groups, key)), **totals[key]} for key in sorted(totals)],
+        "total": {"rows": len(rows), **grand},
+    }
+    if split_by:
+        result["split_by"] = split_by
+    if warnings:
+        result["warnings"] = warnings
+    return json_safe(result)

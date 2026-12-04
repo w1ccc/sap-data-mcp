@@ -134,12 +134,51 @@ class TableDisplay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((data["status"], data["error_key"], data["table"]), ("error", "NOT_AUTHORIZED", "MATDOC"))
         self.assertIn("S_TABU_NAM", data["hint"])
 
+    async def test_wide_selection_falls_back_to_bods_read_table2(self):
+        wide_columns = [column("ID", 0, 20, "N"), column("JSON_DATA", 20, 1024, "C")]
+        payload = '{"demo":"100"}'
+        calls = []
+
+        def fake(function, **params):
+            calls.append(function)
+            if function == "RFC_READ_TABLE":
+                raise RfcFailure("DATA_BUFFER_EXCEEDED", "ZDEMO_LOG512")
+            if function == "DDIF_FIELDINFO_GET":
+                return {"DFIES_TAB": [{"FIELDNAME": "ID", "INTTYPE": "N"}, {"FIELDNAME": "JSON_DATA", "INTTYPE": "C"}]}
+            self.assertEqual((params["QUERY_TABLE"], params["ROWSKIPS"], params["ROWCOUNT"]), ("ZDEMO_LOG", 0, 101))
+            self.assertNotIn("GET_SORTED", params)
+            return {"OUT_TABLE": "TBLOUT2048", "FIELDS": wide_columns,
+                    "TBLOUT2048": [{"WA": f"{'1000001':<20}{payload:<1024}"}]}
+
+        with self.sap(side_effect=fake):
+            data = await self.table.read_table("ZDEMO_LOG", "ID, JSON_DATA", "ID = 1000001")
+        self.assertEqual(calls, ["RFC_READ_TABLE", "DDIF_FIELDINFO_GET", "/BODS/RFC_READ_TABLE2"])
+        self.assertEqual((data["status"], data["function"]), ("ok", "/BODS/RFC_READ_TABLE2"))
+        self.assertEqual(data["rows"], [{"ID": "1000001", "JSON_DATA": payload}])
+
+    async def test_wide_selection_on_a_table_with_string_fields_is_refused(self):
+        calls = []
+
+        def fake(function, **params):
+            calls.append(function)
+            if function == "RFC_READ_TABLE":
+                raise RfcFailure("DATA_BUFFER_EXCEEDED", "ZDEMO_FLOW512")
+            return {"DFIES_TAB": [{"FIELDNAME": "JSON_DATA", "INTTYPE": "g"}]}
+
+        with self.sap(side_effect=fake):
+            data = await self.table.read_table("ZDEMO_FLOW", "REMARK, NOTE")
+        self.assertEqual(data["error_type"], "ValidationError")
+        self.assertIn("JSON_DATA", data["error_message"])
+        self.assertEqual(calls, ["RFC_READ_TABLE", "DDIF_FIELDINFO_GET"])
+
     async def test_summarize_table_totals_per_group_and_flags_partial_scans(self):
         columns = [column("BWART", 0, 3, "C"), column("STOCK_QTY", 3, 16, "P")]
         rows = [{"WA": f"{movement:<3}{quantity:>16}"} for movement, quantity in
                 (("261", "20.000-"), ("101", "10.000"), ("261", "18.000-"), ("101", "0.500"))]
 
         def fake(function, **params):
+            if function == "DDIF_FIELDINFO_GET":
+                return {"DFIES_TAB": [{"FIELDNAME": "STOCK_QTY", "DATATYPE": "QUAN"}]}
             return {"FIELDS": columns} if params.get("NO_DATA") == "X" else {"FIELDS": columns, "DATA": rows}
 
         with self.sap(side_effect=fake) as call:
@@ -149,6 +188,7 @@ class TableDisplay(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["groups"], [{"BWART": "101", "rows": 2, "STOCK_QTY": "10.500"},
                                               {"BWART": "261", "rows": 2, "STOCK_QTY": "-38.000"}])
             self.assertEqual(data["total"], {"rows": 4, "STOCK_QTY": "-27.500"})
+            self.assertIn("Totals may mix different units", data["warnings"][0])
             self.assertEqual((data["complete"], data["rows_scanned"]), (True, 4))
             partial = await self.table.summarize_table("MATDOC", "STOCK_QTY", max_scan_rows=3)
             self.assertEqual((partial["complete"], partial["rows_scanned"], partial["total"]["STOCK_QTY"]),
@@ -157,6 +197,88 @@ class TableDisplay(unittest.IsolatedAsyncioTestCase):
             data = await self.table.summarize_table("MATDOC", "BWART")
             self.assertEqual(data["error_type"], "ValidationError")
             self.assertEqual(call.call_count, count + 1)  # only the field metadata was read
+            self.assertEqual(call.call_args.kwargs["NO_DATA"], "X")
+
+    async def test_summarize_table_splits_local_references_and_omits_mixed_totals(self):
+        cases = [
+            ("VBAK", "NETWR", "CURR", "WAERK", ("CNY", "USD")),
+            ("EKPO", "MENGE", "QUAN", "MEINS", ("EA", "KG")),
+        ]
+        for table, field, datatype, reference, (first, second) in cases:
+            with self.subTest(datatype=datatype):
+                meta = {"FIELDNAME": field, "DATATYPE": datatype, "REFTABLE": table, "REFFIELD": reference}
+                columns = [column(reference, 0, 5, "C"), column(field, 5, 16, "P")]
+                rows = [{"WA": f"{unit:<5}{amount:>16}"} for unit, amount in
+                        ((first, "10.00"), (second, "4.50-"), (first, "2.00"))]
+                with self.sap(side_effect=[
+                    {"FIELDS": [column(field, 0, 16, "P")]},
+                    {"DFIES_TAB": [meta]},
+                    {"FIELDS": columns, "DATA": rows},
+                ]) as call:
+                    data = await self.table.summarize_table(table, field)
+                self.assertEqual(call.call_args_list[1].args, ("DDIF_FIELDINFO_GET",))
+                self.assertEqual(call.call_args_list[1].kwargs, {"TABNAME": table, "ALL_TYPES": "X"})
+                self.assertEqual(call.call_args.kwargs["FIELDS"], [{"FIELDNAME": reference}, {"FIELDNAME": field}])
+                self.assertEqual(data["group_by"], [reference])
+                self.assertEqual(data["split_by"], {field: reference})
+                self.assertEqual(data["groups"], [{reference: first, "rows": 2, field: "12.00"},
+                                                  {reference: second, "rows": 1, field: "-4.50"}])
+                self.assertEqual(data["total"], {"rows": 3})
+                self.assertEqual(len(data["warnings"]), 1)
+                self.assertIn(f"Total for {field} was omitted", data["warnings"][0])
+                self.assertIn(reference, data["warnings"][0])
+
+    async def test_summarize_table_totals_one_currency_across_groups(self):
+        meta = {"FIELDNAME": "NETWR", "DATATYPE": "CURR", "REFTABLE": "VBAK", "REFFIELD": "WAERK"}
+        columns = [column("AUART", 0, 4, "C"), column("WAERK", 4, 5, "C"), column("NETWR", 9, 16, "P")]
+        rows = [{"WA": f"{order_type:<4}{'CNY':<5}{amount:>16}"} for order_type, amount in
+                (("OR", "10.00"), ("TA", "2.00"))]
+        with self.sap(side_effect=[
+            {"FIELDS": columns},
+            {"DFIES_TAB": [meta]},
+            {"FIELDS": columns, "DATA": rows},
+        ]) as call:
+            data = await self.table.summarize_table("VBAK", "NETWR", "AUART, WAERK")
+        self.assertEqual(call.call_args.kwargs["FIELDS"],
+                         [{"FIELDNAME": "AUART"}, {"FIELDNAME": "WAERK"}, {"FIELDNAME": "NETWR"}])
+        self.assertEqual(data["group_by"], ["AUART", "WAERK"])
+        self.assertEqual(data["split_by"], {"NETWR": "WAERK"})
+        self.assertEqual(len(data["groups"]), 2)
+        self.assertEqual(data["total"], {"rows": 2, "NETWR": "12.00"})
+        self.assertNotIn("warnings", data)
+
+    async def test_summarize_table_warns_about_currency_in_another_table(self):
+        meta = {"FIELDNAME": "NETWR", "DATATYPE": "CURR", "REFTABLE": "EKKO", "REFFIELD": "WAERS"}
+        columns = [column("NETWR", 0, 16, "P")]
+        rows = [{"WA": f"{amount:>16}"} for amount in ("10.00", "2.00-")]
+        with self.sap(side_effect=[
+            {"FIELDS": columns},
+            {"DFIES_TAB": [meta]},
+            {"FIELDS": columns, "DATA": rows},
+        ]):
+            data = await self.table.summarize_table("EKPO", "NETWR")
+        self.assertEqual(data["group_by"], [])
+        self.assertNotIn("split_by", data)
+        self.assertEqual(data["groups"], [{"rows": 2, "NETWR": "8.00"}])
+        self.assertEqual(data["total"], {"rows": 2, "NETWR": "8.00"})
+        self.assertEqual(len(data["warnings"]), 1)
+        self.assertIn("NETWR", data["warnings"][0])
+        self.assertIn("Totals may mix different currencies", data["warnings"][0])
+
+    async def test_summarize_table_keeps_plain_numeric_totals(self):
+        columns = [column("COUNTER", 0, 11, "I")]
+        rows = [{"WA": f"{amount:>11}"} for amount in ("2", "3-")]
+        with self.sap(side_effect=[
+            {"FIELDS": columns},
+            {"DFIES_TAB": [{"FIELDNAME": "COUNTER", "DATATYPE": "INT4"}]},
+            {"FIELDS": columns, "DATA": rows},
+        ]):
+            data = await self.table.summarize_table("ZDEMO_COUNTERS", "COUNTER")
+        self.assertEqual(data["group_by"], [])
+        self.assertEqual(data["groups"], [{"rows": 2, "COUNTER": "-1"}])
+        self.assertEqual(data["total"], {"rows": 2, "COUNTER": "-1"})
+        self.assertNotIn("split_by", data)
+        self.assertNotIn("warnings", data)
 
     async def test_list_table_fields_filters_by_name_or_text_and_pages(self):
         fields = [{"FIELDNAME": "MANDT", "KEYFLAG": "X", "DATATYPE": "CLNT", "LENG": "000003", "DECIMALS": "000000", "FIELDTEXT": "Client"},
@@ -185,7 +307,7 @@ class TableDisplay(unittest.IsolatedAsyncioTestCase):
                            await self.table.list_table_fields("MATDOC")):
                 self.assertEqual(result["error_type"], "RFCConnectionUnavailable")
             self.assertEqual(call.call_count, 0)
-        self.assertLessEqual({"RFC_READ_TABLE", "DDIF_FIELDINFO_GET"}, READ_ONLY_FUNCTIONS)
+        self.assertLessEqual({"RFC_READ_TABLE", "DDIF_FIELDINFO_GET", "/BODS/RFC_READ_TABLE2"}, READ_ONLY_FUNCTIONS)
 
 
 if __name__ == "__main__":
