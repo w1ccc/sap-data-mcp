@@ -36,7 +36,8 @@ _DEEP_TYPES = frozenset("gy")
 
 # Password hashes and stored secrets are never displayed.
 _BLOCKED_TABLES = frozenset(
-    {"USR02", "USH02", "USRPWDHISTORY", "RFCDES", "RSECTAB", "RSECACTB", "ICFSECPASSWD", "SSF_PSE_D"}
+    {"USR02", "USH02", "USRPWDHISTORY", "RFCDES", "RSECTAB", "RSECACTB", "ICFSECPASSWD", "SSF_PSE_D",
+     "SECSTORE", "SAPUSER"}
 )
 
 _NAME = re.compile(r"[A-Z/][A-Z0-9_/]{0,29}")
