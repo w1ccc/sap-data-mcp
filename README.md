@@ -70,6 +70,18 @@ Copy-Item .env.example public_cloud\api\.env
 
 为了说清楚边界：SAP Data MCP **只读**，不创建、不修改、不过账、不审批任何单据；它调用 SAP 标准接口，**不会**去操作 SAP GUI 或 Fiori 页面；它返回 SAP 给出的数据，**不替你下结论**，比如不会把清账参考当成付款记录。它也不是 SAP 官方产品，能查到哪些数据，取决于目标系统激活了哪些服务、登录用户有哪些权限。
 
+### 权限由谁控制
+
+SAP Data MCP 不另设一套权限：**能查到什么，由服务里配置的 SAP 账号决定**。这个账号在 SAP 里能看到的，AI 通过 MCP 也能看到，不会更多。
+
+- **RFC 服务**：账号的角色决定能调用哪些函数（S_RFC）、能读哪些表（S_TABU_DIS / S_TABU_NAM），以及 BAPI 能返回哪些业务数据。
+- **私有云 OData 服务**：账号的 Fiori / Gateway 角色决定能访问哪些服务和数据。
+- **公有云 API 服务**：通信用户和通信协议（Communication Arrangement）决定开放了哪些 API。
+
+在 SAP 权限之外，MCP 只多拦一类数据：查表 Tool 不读存放密码哈希和密钥的表（如 `USR02`、`RFCDES`），账号有权限也不读。
+
+用哪个账号、给它什么角色、连哪套系统，由部署方按自己的安全要求决定。每个 RFC Tool 需要的权限见 [private_cloud/rfc/README.md](private_cloud/rfc/README.md#所需-sap-权限)。
+
 ## 包含什么
 
 | 服务和客户端标签 | 适用系统 | 接入方式 | 只读 Tool |

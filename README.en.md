@@ -70,6 +70,18 @@ Copy-Item .env.example public_cloud\api\.env
 
 To be clear about the boundaries: SAP Data MCP is **read-only** and never creates, changes, posts or approves documents. It calls standard SAP interfaces and **does not** drive SAP GUI or Fiori screens. It returns what SAP returns and **does not draw conclusions for you**; for example, it never treats a clearing reference as a payment record. It is not an SAP product, and what it can read depends on the services activated in the target system and the authorizations of the logon user.
 
+### Who controls access
+
+SAP Data MCP has no permission system of its own: **what it can read is decided by the SAP user each server is configured with**. Through the server, the AI can see what that user can see in SAP, and nothing more.
+
+- **RFC server**: the user's roles decide which function modules it may call (S_RFC), which tables it may read (S_TABU_DIS / S_TABU_NAM), and which business data the BAPIs return.
+- **Private-cloud OData server**: the user's Fiori / Gateway roles decide which services and data it can reach.
+- **Public-cloud API server**: the communication user and its communication arrangements decide which APIs are open.
+
+On top of SAP's authorizations, the server blocks one kind of data: the table tools never read tables that hold password hashes or stored secrets (such as `USR02` and `RFCDES`), even when the user is authorized.
+
+Which user, which roles and which system to connect are decisions for whoever deploys the server, according to their own security requirements. The authorizations each RFC tool needs are listed in [private_cloud/rfc/README.md](private_cloud/rfc/README.md#所需-sap-权限) (in Chinese).
+
 ## What's inside
 
 | Server and client label | Runs against | Route | Read-only tools |
