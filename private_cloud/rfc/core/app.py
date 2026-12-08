@@ -27,7 +27,7 @@ from .audit_log import ToolCallAuditLog
 
 
 PROJECT_NAME = "sap-data-mcp"
-PROJECT_VERSION = "0.2.0"
+PROJECT_VERSION = "0.3.0"
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 SYSTEM_INFO_PATH = PROJECT_DIR / "config" / "SAP_SYSTEM_INFO"
 LOG_DIR = PROJECT_DIR / "logs"

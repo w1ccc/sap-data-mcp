@@ -74,7 +74,7 @@ def create_server(directory: Path, public: bool):
                 except Exception:
                     logging.getLogger(__name__).exception("Could not write the tool call audit log.")
 
-    mcp = MMServer(name, version="0.2.0", instructions=(
+    mcp = MMServer(name, version="0.3.0", instructions=(
         "Read-only standard SAP business APIs. Credentials are local configuration, "
         "never Tool arguments. Run test_sap_api_connection for a selected service before using it. "
         "Searches require business filters. Use native returned keys, including leading zeros. "
@@ -167,7 +167,7 @@ def create_server(directory: Path, public: bool):
             configured = True
         except APIError:
             configured = False
-        return {"status": "ok", "server": name, "version": "0.2.0", "configured": configured,
+        return {"status": "ok", "server": name, "version": "0.3.0", "configured": configured,
                 "metadata_verified_services": sorted(client.verified_services),
                 "services": {service: value[0] for service, value in client.services.items()},
                 "service_catalog": {service: {"protocol": "OData V4" if client.is_v4(service) else "OData V2",
